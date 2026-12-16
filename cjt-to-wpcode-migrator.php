@@ -146,6 +146,17 @@ class CJT_WPCode_Migrator {
 		$summary_parts  = array();
 		$manual_review  = null;
 
+		// CJT shows a block when ANY of its flags matches the request, and "Entire Website"
+		// matches every front-end request -- so with that flag set, other pins restrict nothing.
+		if ( $pin_point & self::PIN_FRONTEND ) {
+			return array(
+				'enabled'       => false,
+				'rules'         => array(),
+				'summary'       => 'Everywhere',
+				'manual_review' => null,
+			);
+		}
+
 		if ( $pin_point & self::PIN_EXPRESSIONS ) {
 			$manual_review = 'This block also has a custom PHP conditional expression in CJT (Pin -> Expressions). That logic can\'t be auto-converted -- verify page targeting manually.';
 		}
@@ -168,13 +179,33 @@ class CJT_WPCode_Migrator {
 			if ( self::PIN_PAGES_FRONT === $bit && ( $pin_point & self::PIN_PAGES_ALL ) ) {
 				continue;
 			}
-			if ( self::PIN_POSTS_BLOG_INDEX === $bit && ( $pin_point & self::PIN_POSTS_ALL ) ) {
-				continue;
-			}
 			if ( $pin_point & $bit ) {
 				$groups[]        = array( array( 'type' => 'page', 'option' => 'type_of_page', 'relation' => '=', 'value' => $value ) );
 				$summary_parts[] = $label;
 			}
+		}
+
+		// "All Pages" is is_page() in CJT: pages only, not the whole site.
+		if ( $pin_point & self::PIN_PAGES_ALL ) {
+			$groups[]        = array( array( 'type' => 'page', 'option' => 'post_type', 'relation' => '=', 'value' => 'page' ) );
+			$summary_parts[] = 'All pages';
+		}
+
+		// "All Posts" and "All Categories" both match is_single() in CJT: any single post that
+		// is not a page or an attachment. Rows within a group are AND'd.
+		if ( $pin_point & ( self::PIN_POSTS_ALL | self::PIN_CATEGORIES_ALL ) ) {
+			$groups[]        = array(
+				array( 'type' => 'page', 'option' => 'type_of_page', 'relation' => '=', 'value' => 'is_single' ),
+				array( 'type' => 'page', 'option' => 'post_type', 'relation' => '!=', 'value' => 'page' ),
+				array( 'type' => 'page', 'option' => 'post_type', 'relation' => '!=', 'value' => 'attachment' ),
+			);
+			$summary_parts[] = 'All posts';
+		}
+
+		// "All Categories" also matches category archives.
+		if ( $pin_point & self::PIN_CATEGORIES_ALL ) {
+			$groups[]        = array( array( 'type' => 'page', 'option' => 'taxonomy_page', 'relation' => '=', 'value' => 'category' ) );
+			$summary_parts[] = 'Category archives';
 		}
 
 		if ( $pin_point & self::PIN_ATTACHMENT ) {
@@ -294,6 +325,12 @@ class CJT_WPCode_Migrator {
 		if ( 'css' === $type ) {
 			$content = preg_replace( '/^<style>\s*/i', '', $content );
 			$content = preg_replace( '/\s*<\/style>$/i', '', $content );
+		} elseif ( 'js' === $type && preg_match( '/^<script\b([^>]*)>/i', $content, $open )
+			&& '' !== trim( preg_replace( '/\btype\s*=\s*([\'"]?)(text|application)\/javascript\1/i', '', $open[1] ) ) ) {
+			// The opening tag carries attributes (src, async, type="module", ...): they are part
+			// of the code. A js snippet would drop them -- and leave <script src="..."></script>
+			// empty -- so keep the whole tag as a universal snippet instead.
+			$type = 'universal';
 		} elseif ( 'js' === $type ) {
 			$content = preg_replace( '/^<script\b[^>]*>\s*/i', '', $content );
 			$content = preg_replace( '/\s*<\/script>$/i', '', $content );
@@ -341,7 +378,9 @@ class CJT_WPCode_Migrator {
 			array(
 				'post_type'    => 'wpcode',
 				'post_title'   => $resolved['title'],
-				'post_content' => $resolved['content'],
+				// wp_insert_post() unslashes what it is given; without this, backslashes in the
+				// code (regexes, escaped quotes, PHP namespaces) would be lost.
+				'post_content' => wp_slash( $resolved['content'] ),
 				'post_status'  => $status,
 				'post_author'  => get_current_user_id() ? get_current_user_id() : 1,
 			),
